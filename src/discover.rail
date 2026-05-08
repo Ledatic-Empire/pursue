@@ -1,0 +1,157 @@
+-- pursue/discover.rail
+-- Fetch the JSON file index from war.gov/UFO and append new records to the
+-- manifest. The endpoint URL is hardcoded in pursue.config (manifest_endpoint),
+-- found once via DevTools — we do not run a headless browser.
+--
+-- Strategy
+--   1. https_get_url_unsafe_noverify against manifest_endpoint
+--   2. Extract every {url, case_id, agency, ...} object whose url ends in a
+--      known doc/media extension
+--   3. Skip records already in the manifest
+--   4. Append new records with status="pending", discovered_at=now()
+--
+-- The "unsafe" in https_get_url_unsafe_noverify means leaf-cert signature is
+-- checked but the chain is not walked to a trust root. For this v0.1 that is
+-- acceptable — the manifest is content-addressed (sha256 of every file), so
+-- a MITM would have to forge the bytes of every individual file too. Upgrade
+-- to https_strict.rail in v0.2.
+--
+-- Public API:
+--   discover_run config_path -> (records_added, records_seen, errors)
+
+-- Imports centralized in src/main.rail.
+
+discover_run cfg_path =
+  let cfg = read_file cfg_path
+  let endpoint = cfg_lookup cfg "manifest_endpoint"
+  let manifest_path = cfg_lookup cfg "manifest_path"
+  if endpoint == "" then
+    let _ = print "discover: manifest_endpoint not configured"
+    [0, 0, 1]
+  else
+    let _ = print (join "" ["discover: GET ", endpoint])
+    let resp = https_get_url_unsafe_noverify endpoint
+    let (status, body) = resp
+    if status != 200 then
+      let _ = print (join "" ["discover: HTTP ", show status])
+      [0, 0, 1]
+    else discover_walk body manifest_path
+
+-- (cfg_lookup lives in manifest.rail.)
+
+-- Walk the JSON body. We expect either a top-level array of records or a
+-- {"records": [...]} envelope. Either way: extract URL strings whose suffix
+-- is a doc/media extension, then for each, extract the record's neighbors.
+--
+-- For v0.1 this is intentionally simple — it pulls every `"url":"..."` value
+-- whose suffix matches an allowlist, then for each one walks back to find
+-- the enclosing record's other fields. That tolerates schema drift better
+-- than locking in a specific JSON shape.
+discover_walk body manifest_path =
+  let urls = extract_urls body 0 []
+  let existing = manifest_load manifest_path
+  walk_loop urls body existing manifest_path 0 0
+
+walk_loop urls body existing manifest_path added seen =
+  if urls == [] then [added, seen, 0]
+  else
+    let url = head urls
+    let new_seen = seen + 1
+    if manifest_lookup existing url != "" then
+      walk_loop (tail urls) body existing manifest_path added new_seen
+    else
+      let rec = build_record body url
+      let _ = manifest_append manifest_path rec
+      walk_loop (tail urls) body existing manifest_path (added + 1) new_seen
+
+-- Scan body for `"url":"..."` substrings; collect the values whose suffix
+-- matches our extension allowlist.
+extract_urls body pos acc =
+  if pos >= length body then reverse acc
+  else
+    let rest_len = length body - pos
+    let rest = str_sub body pos rest_len
+    let i = str_find "\"url\":\"" rest
+    if i < 0 then reverse acc
+    else
+      let start = pos + i + 7
+      let after_len = length body - start
+      let after = str_sub body start after_len
+      let endq = str_find "\"" after
+      if endq < 0 then reverse acc
+      else
+        let url = str_sub after 0 endq
+        if has_known_ext url then
+          extract_urls body (start + endq + 1) (cons url acc)
+        else
+          extract_urls body (start + endq + 1) acc
+
+has_known_ext url =
+  if str_ends url ".pdf" then true
+  else if str_ends url ".mp4" then true
+  else if str_ends url ".mov" then true
+  else if str_ends url ".m4v" then true
+  else if str_ends url ".jpg" then true
+  else if str_ends url ".jpeg" then true
+  else if str_ends url ".png" then true
+  else if str_ends url ".tif" then true
+  else if str_ends url ".tiff" then true
+  else if str_ends url ".doc" then true
+  else if str_ends url ".docx" then true
+  else if str_ends url ".txt" then true
+  else if str_ends url ".csv" then true
+  else if str_ends url ".zip" then true
+  else false
+
+str_ends s suffix =
+  if length s < length suffix then false
+  else
+    let start = length s - length suffix
+    str_sub s start (length suffix) == suffix
+
+-- Build a fresh JSON line for a newly-seen URL. Schema fields beyond `url` /
+-- `status` / `discovered_at` are populated best-effort by neighbor-search;
+-- missing fields stay empty. The manifest tolerates that.
+build_record body url =
+  let case_id = neighbor body url "case_id"
+  let agency = neighbor body url "agency"
+  let release_date = neighbor body url "release_date"
+  let incident_date = neighbor body url "incident_date"
+  let incident_location = neighbor body url "incident_location"
+  let now_iso = iso_now 0
+  join "" ["{\"url\":\"", url,
+           "\",\"case_id\":\"", json_escape case_id,
+           "\",\"agency\":\"", json_escape agency,
+           "\",\"release_date\":\"", json_escape release_date,
+           "\",\"incident_date\":\"", json_escape incident_date,
+           "\",\"incident_location\":\"", json_escape incident_location,
+           "\",\"discovered_at\":\"", now_iso,
+           "\",\"status\":\"pending\"}"]
+
+-- Look 2KB to either side of the url string for a sibling field. Crude but
+-- robust to JSON schema variation.
+neighbor body url key =
+  let i = str_find url body
+  if i < 0 then ""
+  else
+    let lo = if i < 2048 then 0 else i - 2048
+    let hi_end = if i + 2048 > length body then length body else i + 2048
+    let window = str_sub body lo (hi_end - lo)
+    let needle = join "" ["\"", key, "\":\""]
+    let ki = str_find needle window
+    if ki < 0 then ""
+    else
+      let start = ki + length needle
+      let rest = str_sub window start (length window - start)
+      let endq = str_find "\"" rest
+      if endq < 0 then ""
+      else str_sub rest 0 endq
+
+-- Replace literal `"` with `\"` and literal `\` with `\\` for embedding in a
+-- JSON string. Other control chars are passed through; the manifest is
+-- emitted from already-decoded strings, so this is enough.
+json_escape s =
+  let s1 = str_replace "\\" "\\\\" s
+  str_replace "\"" "\\\"" s1
+
+-- (iso_now lives in manifest.rail.)

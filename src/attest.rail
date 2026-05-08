@@ -1,0 +1,76 @@
+-- pursue/attest.rail
+-- Bind a downloaded file to: sha256(bytes) ⊗ live entropy beacon pulse_id ⊗
+-- Ed25519 sig from fleet0 witness key. Same primitive as Rail releases /
+-- selfhost / frame attestations.
+--
+-- Implementation: shells out to the canonical attest.sh in rail-https. That
+-- script is the shared infrastructure across every Ledatic surface; pursue
+-- joins it as one more producer.
+--
+-- Public API:
+--   attest_file script_path file_path -> path to <file>.attestation.json
+--                                       on success, or "" on failure
+--   attest_extract attest_path        -> compact JSON suitable for embedding
+--                                       in the manifest record (just the
+--                                       fields needed to re-verify)
+
+-- Imports centralized in src/main.rail.
+
+attest_file script file =
+  let cmd = join "" [script, " ", file, " 2>/dev/null"]
+  let _ = shell cmd
+  let candidate = join "" [file, ".attestation.json"]
+  let probe = read_file candidate
+  if probe == "" then "" else candidate
+
+-- Pull the four fields that go into the manifest record: pulse_id, value_hex,
+-- sig, pk_fp, witnessed_at. We extract by string-search rather than full JSON
+-- decode because the attestation.json schema is fixed and small.
+attest_extract path =
+  let raw = read_file path
+  if raw == "" then ""
+  else
+    let pid = field_after raw "\"pulse_id\":"
+    let vhex = field_after raw "\"value_hex\":\""
+    let sig = field_after raw "\"sig\":\""
+    let pkfp = field_after raw "\"pk_fp\":\""
+    let wat = field_after raw "\"witnessed_at\":"
+    let pid_s = trim_to_punct pid
+    let wat_s = trim_to_punct wat
+    let vhex_s = trim_to_quote vhex
+    let sig_s = trim_to_quote sig
+    let pkfp_s = trim_to_quote pkfp
+    join "" ["{\"pulse_id\":", pid_s,
+             ",\"value_hex\":\"", vhex_s,
+             "\",\"sig\":\"", sig_s,
+             "\",\"pk_fp\":\"", pkfp_s,
+             "\",\"witnessed_at\":", wat_s, "}"]
+
+field_after raw needle =
+  let i = str_find needle raw
+  if i < 0 then ""
+  else
+    let start = i + length needle
+    let rest_len = length raw - start
+    str_sub raw start rest_len
+
+-- Stop at the first "," "}" or "\n" — used for unquoted numeric fields.
+trim_to_punct s =
+  trim_punct_loop s 0
+
+trim_punct_loop s i =
+  if i >= length s then s
+  else
+    let c = str_sub s i 1
+    if c == "," then str_sub s 0 i
+    else if c == "}" then str_sub s 0 i
+    else if c == "\n" then str_sub s 0 i
+    else if c == " " then str_sub s 0 i
+    else trim_punct_loop s (i + 1)
+
+-- Stop at the first closing quote — for string fields where we already
+-- consumed the opening quote in the needle.
+trim_to_quote s =
+  let i = str_find "\"" s
+  if i < 0 then s
+  else str_sub s 0 i

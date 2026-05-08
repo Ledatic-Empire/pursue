@@ -1,0 +1,82 @@
+-- pursue/serve.rail
+-- Read-only public surface for the mirror. Renders /index, /manifest.jsonl,
+-- /verify/<sha256>, /healthz. No mutation. The server reads the manifest on
+-- every request — fine at the scale we're operating (10⁵ records).
+--
+-- Stays simple: builds the response in Rail, writes static-style HTML/JSON,
+-- delegates the TCP accept loop to stdlib/http_server.rail for v0.1.
+--
+-- Public API:
+--   serve_run config_path port -> never returns
+
+-- Imports centralized in src/main.rail.
+
+serve_run cfg_path port =
+  let cfg = read_file cfg_path
+  let manifest_path = cfg_lookup cfg "manifest_path"
+  let _ = print (join "" ["pursue serve: manifest=", manifest_path,
+                          " port=", show port])
+  -- The handler executable for stdlib/http_server.rail reads the request
+  -- from /tmp/rail_http_req.txt and writes the full response to stdout.
+  -- We compile a tiny handler at startup so each accept spawns it.
+  let _ = write_file "/tmp/pursue_handler.rail" (handler_src manifest_path)
+  let _ = shell (join "" ["./rail_native /tmp/pursue_handler.rail 2>&1"])
+  let _ = shell "cp /tmp/rail_out /tmp/rail_http_handler && chmod +x /tmp/rail_http_handler"
+  http_serve_raw port
+
+-- (cfg_lookup lives in manifest.rail.)
+
+handler_src manifest_path =
+  join "" [
+    "import \"stdlib/file.rail\"\n",
+    "import \"stdlib/http_server.rail\"\n",
+    "import \"src/manifest.rail\"\n",
+    "\n",
+    "manifest_path _ = \"", manifest_path, "\"\n",
+    "\n",
+    "handle path =\n",
+    "  if path == \"/\" then index_page 0\n",
+    "  else if path == \"/healthz\" then (200, \"text/plain\", \"ok\\n\")\n",
+    "  else if path == \"/manifest.jsonl\" then\n",
+    "    (200, \"application/jsonl\", read_file (manifest_path 0))\n",
+    "  else if str_sub path 0 8 == \"/verify/\" then verify_page path\n",
+    "  else (404, \"text/plain\", \"404 not found\\n\")\n",
+    "\n",
+    "verify_page path =\n",
+    "  let want = str_sub path 8 (length path - 8)\n",
+    "  let lines = manifest_load (manifest_path 0)\n",
+    "  let hit = find_by_sha lines want\n",
+    "  if hit == \"\" then (404, \"text/plain\", \"unknown sha256\\n\")\n",
+    "  else (200, \"application/json\", join \"\" [hit, \"\\n\"])\n",
+    "\n",
+    "find_by_sha lines want =\n",
+    "  if lines == [] then \"\"\n",
+    "  else if manifest_field (head lines) \"sha256\" == want then head lines\n",
+    "  else find_by_sha (tail lines) want\n",
+    "\n",
+    "index_page _ =\n",
+    "  let lines = manifest_load (manifest_path 0)\n",
+    "  let total = manifest_count_status lines \"downloaded\"\n",
+    "  let pending = manifest_count_status lines \"pending\"\n",
+    "  let failed = manifest_count_status lines \"failed\"\n",
+    "  let body = join \"\" [\n",
+    "    \"<!doctype html><title>pursue</title>\",\n",
+    "    \"<style>body{background:#0a0a0a;color:#3eff7d;font-family:ui-monospace,monospace;padding:2rem;line-height:1.6}\",\n",
+    "    \"a{color:#3eff7d}h1{font-size:2rem}.k{color:#888}</style>\",\n",
+    "    \"<h1>pursue</h1>\",\n",
+    "    \"<p>Mirror of war.gov/UFO. Pure Rail. Every record attested.</p>\",\n",
+    "    \"<p><span class=k>downloaded</span> \", show total,\n",
+    "    \" &middot; <span class=k>pending</span> \", show pending,\n",
+    "    \" &middot; <span class=k>failed</span> \", show failed, \"</p>\",\n",
+    "    \"<p><a href=/manifest.jsonl>manifest.jsonl</a> &middot; \",\n",
+    "    \"<a href=/healthz>healthz</a></p>\",\n",
+    "    \"<p>Verify: GET /verify/&lt;sha256&gt; -> 200 + matching record JSON, 404 otherwise.</p>\"]\n",
+    "  (200, \"text/html\", body)\n",
+    "\n",
+    "main =\n",
+    "  let req = read_file \"/tmp/rail_http_req.txt\"\n",
+    "  let path = http_parse_path req\n",
+    "  let (status, ct, body) = handle path\n",
+    "  let resp = http_response status ct body\n",
+    "  let _ = write_file \"/dev/stdout\" resp\n",
+    "  0\n"]

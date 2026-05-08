@@ -1,0 +1,26 @@
+# Mirror state — large, reproducible from war.gov.
+files/
+manifest/*.jsonl
+
+# Local scratch
+/tmp/
+.DS_Store
+
+# Compiled binary — re-build from src/main.rail.
+/pursue
+
+# Build-time symlinks pointing into ~/projects/rail/.
+/stdlib
+/linux_libc.s
+
+# Cloudflare wrangler cache.
+.wrangler/
+
+# Self-signed cert + key for the localhost relay.  Operators
+# regenerate these per machine; never share the key.
+scrape/cert/
+
+# Scraper scratch — large, reproducible.
+scrape/uap-csv.csv
+scrape/raw_manifest.jsonl
+scrape/pursue.jsonl

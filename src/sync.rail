@@ -1,0 +1,158 @@
+-- pursue/sync.rail
+-- Download every record marked "pending".  Each download is streamed
+-- straight to disk via stdlib's https_get_url_to_file_unsafe_noverify
+-- (Path A — no in-memory body), hashed on the way through, and bound
+-- to a live entropy beacon pulse + Ed25519 sig before status flips to
+-- "downloaded".
+--
+-- No size cap.  Multi-GB files write through a fixed ~16 KB working
+-- buffer (the TLS record max) without holding the response in memory.
+--
+-- Public API:
+--   sync_run config_path -> [downloaded, failed]
+
+-- Imports centralized in src/main.rail.
+
+sync_run cfg_path =
+  let cfg = read_file cfg_path
+  let manifest_path = cfg_lookup cfg "manifest_path"
+  let files_dir = cfg_lookup cfg "files_dir"
+  let attest_script = cfg_lookup cfg "attest_script"
+  let lines = manifest_load manifest_path
+  let pending = manifest_pending lines
+  sync_loop pending manifest_path files_dir attest_script 0 0
+
+sync_loop pending manifest_path files_dir attest_script ok bad =
+  if pending == [] then
+    let _ = print (join "" ["sync: ", show ok, " downloaded, ",
+                            show bad, " failed"])
+    [ok, bad]
+  else
+    let rec = head pending
+    let url = manifest_field rec "url"
+    let result = sync_one rec url files_dir attest_script
+    let new_status = manifest_field result "status"
+    let _ = manifest_append manifest_path result
+    if new_status == "downloaded" then
+      sync_loop (tail pending) manifest_path files_dir attest_script (ok + 1) bad
+    else
+      sync_loop (tail pending) manifest_path files_dir attest_script ok (bad + 1)
+
+sync_one rec url files_dir attest_script =
+  let agency = manifest_field rec "agency"
+  let case_id = manifest_field rec "case_id"
+  let local_path = compute_local_path files_dir agency case_id url
+  let tmp_path = join "" [local_path, ".tmp"]
+  let _ = ensure_parent local_path
+  let r = https_get_url_to_file_unsafe_noverify url tmp_path
+  let valid = arr_get r 3
+  if valid == 0 then
+    let _ = shell (join "" ["rm -f \"", tmp_path, "\""])
+    update_failed rec "stream failed (TLS / DNS / IO)"
+  else
+    let status = arr_get r 0
+    if status != 200 then
+      let _ = shell (join "" ["rm -f \"", tmp_path, "\""])
+      update_failed rec (join "" ["HTTP ", show status])
+    else
+      let size = arr_get r 1
+      let digest = arr_get r 2
+      let _ = shell (join "" ["mv \"", tmp_path, "\" \"", local_path, "\""])
+      let attest_json_path = attest_file attest_script local_path
+      if attest_json_path == "" then
+        update_failed rec "attestation failed"
+      else
+        let attest_compact = attest_extract attest_json_path
+        update_downloaded rec local_path digest size attest_compact
+
+-- files/<safe(agency)>/<safe(case_id)>/<basename(url)>
+compute_local_path files_dir agency case_id url =
+  let a = if agency == "" then "unknown" else safe_path agency
+  let c = if case_id == "" then "unknown" else safe_path case_id
+  let base = url_basename url
+  join "" [files_dir, a, "/", c, "/", base]
+
+-- Lowercase + strip everything outside [a-z 0-9 - _ .].
+safe_path s =
+  safe_loop s 0 ""
+
+safe_loop s i acc =
+  if i >= length s then acc
+  else
+    let c = str_sub s i 1
+    if is_safe_char c then safe_loop s (i + 1) (join "" [acc, str_lower c])
+    else safe_loop s (i + 1) (join "" [acc, "_"])
+
+is_safe_char c =
+  if c == "-" then true
+  else if c == "_" then true
+  else if c == "." then true
+  else if c >= "a" then if c <= "z" then true else false
+  else if c >= "A" then if c <= "Z" then true else false
+  else if c >= "0" then if c <= "9" then true else false
+  else false
+
+str_lower c =
+  if c >= "A" then
+    if c <= "Z" then
+      let code = char_to_int c
+      char_from_int (code + 32)
+    else c
+  else c
+
+url_basename url =
+  let last_slash = last_index_of "/" url
+  if last_slash < 0 then url
+  else str_sub url (last_slash + 1) (length url - last_slash - 1)
+
+last_index_of needle s =
+  lio_loop needle s (length s - length needle) (-1)
+
+lio_loop needle s i found =
+  if i < 0 then found
+  else
+    let chunk = str_sub s i (length needle)
+    if chunk == needle then i
+    else lio_loop needle s (i - 1) found
+
+ensure_parent path =
+  let last_slash = last_index_of "/" path
+  if last_slash < 0 then 0
+  else
+    let dir = str_sub path 0 last_slash
+    shell (join "" ["mkdir -p \"", dir, "\""])
+
+-- Re-emit the record line with status="downloaded" and the post-download
+-- fields populated. The manifest is append-only: this lands on a new line.
+update_downloaded rec local_path digest size attest_compact =
+  let url = manifest_field rec "url"
+  let case_id = manifest_field rec "case_id"
+  let agency = manifest_field rec "agency"
+  let release_date = manifest_field rec "release_date"
+  let incident_date = manifest_field rec "incident_date"
+  let incident_location = manifest_field rec "incident_location"
+  let discovered_at = manifest_field rec "discovered_at"
+  let now_iso = iso_now 0
+  join "" ["{\"url\":\"", url,
+           "\",\"case_id\":\"", case_id,
+           "\",\"agency\":\"", agency,
+           "\",\"release_date\":\"", release_date,
+           "\",\"incident_date\":\"", incident_date,
+           "\",\"incident_location\":\"", incident_location,
+           "\",\"discovered_at\":\"", discovered_at,
+           "\",\"status\":\"downloaded\"",
+           ",\"local_path\":\"", local_path,
+           "\",\"sha256\":\"", digest,
+           "\",\"size_bytes\":", show size,
+           ",\"downloaded_at\":\"", now_iso,
+           "\",\"attestation\":", attest_compact, "}"]
+
+update_failed rec err =
+  let url = manifest_field rec "url"
+  let now_iso = iso_now 0
+  join "" ["{\"url\":\"", url,
+           "\",\"status\":\"failed\"",
+           ",\"last_error\":\"", err,
+           "\",\"failed_at\":\"", now_iso, "\"}"]
+
+-- (iso_now + cfg_lookup live in manifest.rail.)

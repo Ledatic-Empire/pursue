@@ -1,0 +1,100 @@
+-- pursue/main.rail
+-- CLI entry. Single Rail binary that mirrors war.gov/UFO with content
+-- addressing and live Ed25519 attestation. See README.md.
+
+-- All stdlib imports live here. Submodules don't import stdlib themselves —
+-- the compiler textually inlines imports without dedup, so a second copy of
+-- file.rail (or sha256.rail, etc.) trips a linker duplicate-symbol error.
+import "stdlib/file.rail"
+import "stdlib/json.rail"
+import "stdlib/https_client.rail"
+-- sha256 + bytes come transitively via https_client → tls13 → hkdf → hmac.
+import "stdlib/http_server.rail"
+
+import "src/manifest.rail"
+import "src/attest.rail"
+import "src/discover.rail"
+import "src/sync.rail"
+import "src/serve.rail"
+import "src/verify.rail"
+
+cfg_path _ = "pursue.config"
+
+main =
+  let a = args
+  let rest = if length a >= 2 then tail a else []
+  let cmd = if rest == [] then "help" else head rest
+  let cmd_args = if rest == [] then [] else tail rest
+  if cmd == "discover" then run_discover 0
+  else if cmd == "sync" then run_sync 0
+  else if cmd == "verify" then run_verify 0
+  else if cmd == "serve" then run_serve cmd_args
+  else if cmd == "status" then run_status 0
+  else if cmd == "help" then run_help 0
+  else if cmd == "--help" then run_help 0
+  else
+    let _ = print (join "" ["pursue: unknown command ", cmd])
+    1
+
+run_discover _ =
+  let r = discover_run (cfg_path 0)
+  let added = head r
+  let _ = print (join "" ["pursue discover: +", show added, " new records"])
+  0
+
+run_sync _ =
+  let r = sync_run (cfg_path 0)
+  let _ = r
+  0
+
+run_verify _ =
+  let r = verify_run (cfg_path 0)
+  let bad = head (tail r)
+  if bad > 0 then
+    let _ = print "pursue verify: MISMATCH detected (see stderr)"
+    1
+  else 0
+
+run_serve argv =
+  let port = if argv == [] then 8080 else parse_port_or_default (head argv) 8080
+  let _ = serve_run (cfg_path 0) port
+  0
+
+parse_port_or_default s default =
+  let n = parse_port_loop (chars s) 0
+  if n == 0 then default else n
+
+parse_port_loop cs acc =
+  if cs == [] then acc
+  else
+    let c = head cs
+    let d = char_to_int c - 48
+    if d < 0 then acc
+    else if d > 9 then acc
+    else parse_port_loop (tail cs) (acc * 10 + d)
+
+run_status _ =
+  let cfg = read_file (cfg_path 0)
+  let manifest_path = cfg_lookup cfg "manifest_path"
+  let lines = manifest_load manifest_path
+  let downloaded = manifest_count_status lines "downloaded"
+  let pending = manifest_count_status lines "pending"
+  let failed = manifest_count_status lines "failed"
+  let _ = print (join "" ["pursue status:"])
+  let _ = print (join "" ["  downloaded: ", show downloaded])
+  let _ = print (join "" ["  pending:    ", show pending])
+  let _ = print (join "" ["  failed:     ", show failed])
+  0
+
+-- (cfg_lookup lives in manifest.rail.)
+
+run_help _ =
+  let _ = print "pursue - mirror of war.gov/UFO with live attestation"
+  let _ = print ""
+  let _ = print "  pursue discover            fetch index, append new records"
+  let _ = print "  pursue sync                download pending, hash, attest"
+  let _ = print "  pursue verify              re-hash every local file vs manifest"
+  let _ = print "  pursue serve [port]        read-only HTTP status + browse (default 8080)"
+  let _ = print "  pursue status              summary counts"
+  let _ = print "  pursue help                this message"
+  0

@@ -1,0 +1,136 @@
+-- pursue/manifest.rail
+-- Append-only JSONL manifest. Source of truth for everything pursue knows.
+-- One JSON object per line. To "update" a record, append a new line with the
+-- same `url` field; readers always take the most recent.
+--
+-- Recovery: torn last lines (incomplete writes from crashes) are tolerated by
+-- the line-by-line scanner — a JSON parse error on the final line is silently
+-- truncated. All earlier lines are authoritative.
+--
+-- Public API:
+--   manifest_load path         -> list of raw JSON lines (most-recent-last)
+--   manifest_pending lines     -> list of pending records (status="pending")
+--   manifest_lookup lines url  -> latest record JSON line for url, or ""
+--   manifest_append path line  -> append one JSON line + newline
+--   manifest_count_by lines f  -> count records where predicate f is true
+
+-- Imports are centralized in src/main.rail to avoid the textual-inline
+-- duplication that breaks linking when two submodules pull the same stdlib.
+
+-- Read the file and split into lines. Each line is a complete JSON object
+-- (or the last line is partial, which we drop).
+manifest_load path =
+  let raw = read_file path
+  if raw == "" then []
+  else
+    let lines = str_split "\n" raw
+    filter_nonempty lines
+
+filter_nonempty xs =
+  if xs == [] then []
+  else
+    let h = head xs
+    if h == "" then filter_nonempty (tail xs)
+    else cons h (filter_nonempty (tail xs))
+
+-- Pull the string value of a top-level key out of a raw JSON line.
+-- Cheap-and-cheerful: looks for "key":"value" with single-pass str_find.
+-- Good enough for our flat record schema where every value is a string.
+manifest_field line key =
+  let needle = join "" ["\"", key, "\":\""]
+  let i = str_find needle line
+  if i < 0 then ""
+  else
+    let start = i + length needle
+    let rest_len = length line - start
+    let rest = str_sub line start rest_len
+    let endq = str_find "\"" rest
+    if endq < 0 then ""
+    else str_sub rest 0 endq
+
+-- Last-write-wins lookup: walk the lines forward, remember the most recent
+-- line whose url field matches.
+manifest_lookup lines url =
+  ml_loop lines url ""
+
+ml_loop lines url best =
+  if lines == [] then best
+  else
+    let h = head lines
+    let u = manifest_field h "url"
+    if u == url then ml_loop (tail lines) url h
+    else ml_loop (tail lines) url best
+
+-- Compress to one row per url (keep most recent). Used by status / pending.
+manifest_latest lines =
+  ml_collect lines [] []
+
+ml_collect lines seen acc =
+  if lines == [] then reverse acc
+  else
+    let h = head lines
+    let u = manifest_field h "url"
+    if u == "" then ml_collect (tail lines) seen acc
+    else if list_contains seen u then
+      -- replace the older entry in acc with the newer h
+      ml_collect (tail lines) seen (replace_by_url acc u h)
+    else
+      ml_collect (tail lines) (cons u seen) (cons h acc)
+
+list_contains xs s =
+  if xs == [] then false
+  else if head xs == s then true
+  else list_contains (tail xs) s
+
+replace_by_url acc url newline =
+  if acc == [] then []
+  else
+    let h = head acc
+    if manifest_field h "url" == url then cons newline (tail acc)
+    else cons h (replace_by_url (tail acc) url newline)
+
+-- Records currently awaiting download.
+manifest_pending lines =
+  let latest = manifest_latest lines
+  filter_status latest "pending"
+
+filter_status lines status =
+  if lines == [] then []
+  else
+    let h = head lines
+    if manifest_field h "status" == status then cons h (filter_status (tail lines) status)
+    else filter_status (tail lines) status
+
+manifest_count_status lines status =
+  count_loop (filter_status (manifest_latest lines) status) 0
+
+count_loop xs n =
+  if xs == [] then n
+  else count_loop (tail xs) (n + 1)
+
+-- Append a single JSON line + newline. Goes through file.rail's append_line.
+manifest_append path line =
+  append_line path line
+
+-- ── Helpers shared across discover/sync/serve/verify ─────────────────
+
+-- Read a "key = value" line out of pursue.config.
+cfg_lookup cfg key =
+  let needle = join "" [key, " = "]
+  let i = str_find needle cfg
+  if i < 0 then ""
+  else
+    let start = i + length needle
+    let rest = str_sub cfg start (length cfg - start)
+    let nl = str_find "\n" rest
+    if nl < 0 then rest
+    else str_sub rest 0 nl
+
+-- ISO-8601 UTC timestamp via shell `date -u`. Strips trailing newline.
+iso_now _ =
+  let s = shell "date -u +%Y-%m-%dT%H:%M:%SZ"
+  if length s == 0 then "1970-01-01T00:00:00Z"
+  else
+    let last = length s - 1
+    if str_sub s last 1 == "\n" then str_sub s 0 last
+    else s

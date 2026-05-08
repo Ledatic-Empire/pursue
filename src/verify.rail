@@ -1,0 +1,41 @@
+-- pursue/verify.rail
+-- Re-hash every locally-stored file. Compare to the manifest's recorded
+-- sha256. Loud on mismatch (exit nonzero, log to stderr) — never repair.
+-- Run weekly via cron or LaunchAgent.
+--
+-- Public API:
+--   verify_run config_path -> [matched, mismatched, missing]
+
+-- Imports centralized in src/main.rail.
+
+verify_run cfg_path =
+  let cfg = read_file cfg_path
+  let manifest_path = cfg_lookup cfg "manifest_path"
+  let lines = manifest_load manifest_path
+  let downloaded = filter_status (manifest_latest lines) "downloaded"
+  verify_loop downloaded 0 0 0
+
+verify_loop recs ok bad missing =
+  if recs == [] then
+    let _ = print (join "" ["verify: ", show ok, " ok, ",
+                            show bad, " mismatched, ",
+                            show missing, " missing"])
+    [ok, bad, missing]
+  else
+    let rec = head recs
+    let local_path = manifest_field rec "local_path"
+    let want = manifest_field rec "sha256"
+    let bytes = read_file local_path
+    if bytes == "" then
+      let _ = print (join "" ["verify: missing ", local_path])
+      verify_loop (tail recs) ok bad (missing + 1)
+    else
+      let got = sha256_hex bytes
+      if got == want then
+        verify_loop (tail recs) (ok + 1) bad missing
+      else
+        let _ = print (join "" ["verify: MISMATCH ", local_path,
+                                " want=", want, " got=", got])
+        verify_loop (tail recs) ok (bad + 1) missing
+
+-- (cfg_lookup lives in manifest.rail.)
