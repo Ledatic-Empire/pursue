@@ -113,15 +113,21 @@ def main():
     RAW_MANIFEST.parent.mkdir(parents=True, exist_ok=True)
 
     rows = list(parse_csv_rows(CSV_PATH))
-    pdf_rows = [r for r in rows if (r.get("Type", "").upper() == "PDF" and r.get("PDF | Image Link"))]
+    # Pull every row that has a war.gov-hosted asset link.  CSV "Type"
+    # is one of {PDF, IMG, VID}; PDFs and IMGs both live at the link in
+    # column "PDF | Image Link".  VID rows point at DVIDS and need a
+    # separate fetch path — skip them here.
+    asset_rows = [r for r in rows
+                  if r.get("Type", "").upper() in ("PDF", "IMG")
+                  and r.get("PDF | Image Link")]
     uniq_urls = []
     seen = set()
-    for r in pdf_rows:
+    for r in asset_rows:
         u = r["PDF | Image Link"].strip()
         if u and u not in seen:
             uniq_urls.append(r)
             seen.add(u)
-    print(f"manifest rows: {len(rows)} total, {len(pdf_rows)} with PDFs, {len(uniq_urls)} unique URLs")
+    print(f"manifest rows: {len(rows)} total, {len(asset_rows)} with assets, {len(uniq_urls)} unique URLs")
 
     for idx, row in enumerate(uniq_urls, 1):
         pdf_url = row["PDF | Image Link"].strip()
@@ -185,6 +191,9 @@ def main():
                 print(f"   thumb fail: {tresp['error']}")
                 thumb_url = ""
 
+        # Detect file type from the URL extension; CSV "Type" is too
+        # coarse (IMG covers png/jpg/etc).
+        ext = pdf_url.rsplit(".", 1)[-1].lower() if "." in pdf_url else "bin"
         rec = {
             "url": pdf_url,
             "title": title,
@@ -193,7 +202,7 @@ def main():
             "incident_date": incident_date,
             "incident_location": incident_location,
             "description": description,
-            "file_type": "pdf",
+            "file_type": ext,
             "status": "downloaded",
             "local_path": "files/" + local_pdf_rel,
             "sha256": digest,

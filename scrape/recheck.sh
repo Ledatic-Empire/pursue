@@ -143,6 +143,11 @@ log "batch_fetch start"
 ( cd "$ROOT" && /opt/homebrew/bin/python3.11 -u scrape/batch_fetch.py ) >> "$LOG" 2>&1
 log "batch_fetch done"
 
+# 5b. Pull DVIDS-hosted videos directly (no Akamai relay needed).
+log "fetch_videos start"
+( cd "$ROOT" && /opt/homebrew/bin/python3.11 -u scrape/fetch_videos.py ) >> "$LOG" 2>&1
+log "fetch_videos done"
+
 # 6. Run attest_and_upload (idempotent — uses .attestation.json sentinel
 #    + already-on-R2 dedup is implicit since wrangler PUT just overwrites).
 export CLOUDFLARE_API_TOKEN=$(cat "$HOME/Desktop/rings")
