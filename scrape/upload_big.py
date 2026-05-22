@@ -7,6 +7,7 @@ Splits the file locally into 50 MiB parts, uploads each via the
 import json
 import os
 import sys
+import urllib.parse
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -45,10 +46,13 @@ def main():
     size = local.stat().st_size
     print(f"file: {local}  ({size:,} bytes)")
     print(f"r2 key: {key}")
+    # Key goes into query strings; spaces and other reserved chars must
+    # be percent-encoded or urllib.request rejects the URL as malformed.
+    key_q = urllib.parse.quote(key, safe="/")
 
     # 1) init
     print("init multipart…")
-    s, t = http("POST", f"{ORIGIN}/admin/pursue-mp-init?key={key}",
+    s, t = http("POST", f"{ORIGIN}/admin/pursue-mp-init?key={key_q}",
                 headers={**headers_auth, "x-target-content-type": "application/pdf"})
     if s != 200:
         print(f"init failed: {s} {t}", file=sys.stderr); sys.exit(3)
@@ -68,7 +72,7 @@ def main():
             print(f"part {partnum}  ({len(chunk):,} bytes)…", end="", flush=True)
             s, t = http(
                 "PUT",
-                f"{ORIGIN}/admin/pursue-mp-part?key={key}&uploadId={upload_id}&part={partnum}",
+                f"{ORIGIN}/admin/pursue-mp-part?key={key_q}&uploadId={upload_id}&part={partnum}",
                 body=chunk,
                 headers={**headers_auth, "Content-Type": "application/octet-stream"},
             )
@@ -83,7 +87,7 @@ def main():
     body = json.dumps({"parts": parts}).encode()
     s, t = http(
         "POST",
-        f"{ORIGIN}/admin/pursue-mp-complete?key={key}&uploadId={upload_id}",
+        f"{ORIGIN}/admin/pursue-mp-complete?key={key_q}&uploadId={upload_id}",
         body=body,
         headers={**headers_auth, "Content-Type": "application/json"},
     )
