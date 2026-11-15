@@ -24,3 +24,4 @@ scrape/cert/
 scrape/uap-csv.csv
 scrape/raw_manifest.jsonl
 scrape/pursue.jsonl
+__pycache__/

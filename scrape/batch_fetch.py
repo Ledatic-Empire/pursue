@@ -177,15 +177,24 @@ def main():
         thumb_local_rel = ""
         if thumb_url:
             thumb_name = safe_name(os.path.basename(thumb_url))
-            tresp = safari_fetch_to_relay(thumb_url, thumb_name, max_seconds=120)
+            # Namespace under <agency>/thumbnail/ so primary and thumbnail
+            # never collide on a shared basename. Standalone-image records
+            # (e.g. NASA UAP photos) have the same basename for both URLs;
+            # before this, the thumbnail download silently overwrote the
+            # primary on disk while the manifest still claimed the primary
+            # sha — breaking byte-attestation. (Caught 2026-05-09.)
+            relay_thumb = f"thumbnail.{thumb_name}"  # flat-dir alias
+            tresp = safari_fetch_to_relay(thumb_url, relay_thumb, max_seconds=120)
             if "error" not in tresp:
                 thumb_digest = tresp.get("sha256", "")
                 thumb_size = tresp.get("size", 0)
-                flat_t = FILES_DIR / thumb_name
-                target_t = agency_dir / thumb_name
-                if flat_t.exists() and flat_t != target_t:
+                flat_t = FILES_DIR / relay_thumb
+                thumb_dir = agency_dir / "thumbnail"
+                thumb_dir.mkdir(parents=True, exist_ok=True)
+                target_t = thumb_dir / thumb_name
+                if flat_t.exists():
                     os.replace(flat_t, target_t)
-                thumb_local_rel = agency.lower() + "/" + thumb_name
+                thumb_local_rel = agency.lower() + "/thumbnail/" + thumb_name
                 print(f"   thumb {thumb_size/1024:.0f} KB")
             else:
                 print(f"   thumb fail: {tresp['error']}")

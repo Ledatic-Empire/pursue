@@ -1,0 +1,17 @@
+{
+  "kind": "ledatic.source_check",
+  "version": 1,
+  "started_at": 1778350947,
+  "completed_at": 1778351079,
+  "duration_s": 132,
+  "total_records": 158,
+  "total_checked": 121,
+  "deferred_video_count": 28,
+  "match_count": 121,
+  "drift_count": 0,
+  "missing_count": 0,
+  "error_count": 0,
+  "drift_records": [],
+  "missing_records": [],
+  "error_records": []
+}

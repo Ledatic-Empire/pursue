@@ -6,7 +6,8 @@
 #      (Settings → Developer).
 #   2. The relay's self-signed cert (scrape/cert/cert.pem) is trusted
 #      in the user's login keychain — see notes in scrape/.
-#   3. Cloudflare API token at ~/Desktop/rings.
+#   3. Cloudflare API token at ~/.fleet/cf_token (falls back to ~/Desktop/rings;
+#      ~/.fleet is readable under launchd, Desktop is TCC-blocked there).
 #   4. Beacon token at ~/.ledatic/entropy/beacon_token.
 #
 # What this does:
@@ -150,7 +151,7 @@ log "fetch_videos done"
 
 # 6. Run attest_and_upload (idempotent — uses .attestation.json sentinel
 #    + already-on-R2 dedup is implicit since wrangler PUT just overwrites).
-export CLOUDFLARE_API_TOKEN=$(cat "$HOME/Desktop/rings")
+export CLOUDFLARE_API_TOKEN=$(cat "$HOME/.fleet/cf_token" 2>/dev/null || cat "$HOME/Desktop/rings")
 export CLOUDFLARE_ACCOUNT_ID=2acd6ceb3a0c57f1f2b470433d94bc87
 export PYTHONUNBUFFERED=1
 log "attest_and_upload start"
@@ -167,6 +168,6 @@ fi
 ( cd "$HOME/projects/ledatic-site" && /opt/homebrew/bin/python3.11 _shared/img/gen_aliens_og.py ) >> "$LOG" 2>&1
 
 # 9. Deploy the OG image only (HTML doesn't change between recheck cycles).
-( cd "$HOME/projects/ledatic-site" && CF_TOKEN=$(cat "$HOME/Desktop/rings") DEPLOY_SKIP_PHYSICS_GATE=1 ./deploy.sh _shared/img/aliens-og.png ) >> "$LOG" 2>&1
+( cd "$HOME/projects/ledatic-site" && CF_TOKEN=$(cat "$HOME/.fleet/cf_token" 2>/dev/null || cat "$HOME/Desktop/rings") DEPLOY_SKIP_PHYSICS_GATE=1 ./deploy.sh _shared/img/aliens-og.png ) >> "$LOG" 2>&1
 
 log "── recheck done ──"
