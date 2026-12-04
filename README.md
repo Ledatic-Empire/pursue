@@ -1,14 +1,14 @@
 # pursue
 
-Single Rail binary that mirrors the U.S. Department of War's PURSUE archive
-(war.gov/UFO) with content addressing and live Ed25519 attestation.
+Single Rail binary that keeps a tamper-evident mirror of a public U.S.
+government document archive (the Department of War's PURSUE release): every
+file content-addressed, every record signed with Ed25519.
 
-- Pure Rail — no curl, no SQLite, no libcrypto, no headless browser
+- Pure Rail: no curl, no SQLite, no libcrypto, no headless browser
 - Native TLS 1.3 via `stdlib/https_client.rail`
 - SHA-256 in pure Rail
 - Every record signed against ledatic.org/entropy/pulse + fleet0 witness key
 - Append-only JSONL manifest, recoverable from torn writes
-- Public face at <https://ledatic.org/aliens>
 
 ## Build
 
@@ -30,7 +30,7 @@ cp /tmp/rail_out ~/projects/pursue/pursue
 
 ## Manifest schema
 
-`manifest/pursue.jsonl` — one JSON object per line, append-only. Fields:
+`manifest/pursue.jsonl`: one JSON object per line, append-only. Fields:
 
 | field | meaning |
 | --- | --- |
